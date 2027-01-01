@@ -9,6 +9,7 @@ stdin, parses JSONL events from stdout.
 ```
 codex.go                  Codex client: New, StartThread, ResumeThread
 thread.go                 Thread: Run/RunInputs, RunStreamed/RunStreamedInputs, Turn, StreamedTurn
+appserver/                Client for `codex app-server` (JSON-RPC): process, handshake, routing
 types/                    Public types: events, items, options, errors
 internal/config/          Flatten config map -> `--config key=value` TOML literals
 internal/transport/       CLI discovery, arg building, subprocess + JSONL streaming
