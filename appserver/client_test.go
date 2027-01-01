@@ -50,16 +50,17 @@ func fakeServer(mode string) int {
 		if err := json.Unmarshal(in.Bytes(), &m); err != nil {
 			return 9
 		}
+		params := orNull(m.Params)
 		switch m.Method {
 		case "initialize":
 			emit(`{"id":%s,"result":{"userAgent":"fake/1","codexHome":"/h","platformFamily":"unix","platformOs":"macos"}}`, m.ID)
-			emit(`{"method":"seen","params":{"args":%s,"init":%s}}`, mustJSON(os.Args[1:]), m.Params)
+			emit(`{"method":"seen","params":{"args":%s,"init":%s}}`, mustJSON(os.Args[1:]), params)
 			if mode == "stubborn" {
 				time.Sleep(time.Minute)
 			}
 		case "initialized":
 		case "echo":
-			emit(`{"id":%s,"result":%s}`, m.ID, m.Params)
+			emit(`{"id":%s,"result":%s}`, m.ID, params)
 		case "refuse":
 			emit(`{"id":%s,"error":{"code":-32600,"message":"no active turn","data":{"a":1}}}`, m.ID)
 		case "burst":
@@ -68,7 +69,7 @@ func fakeServer(mode string) int {
 			}
 			emit(`{"id":%s,"result":null}`, m.ID)
 		case "ask":
-			emit(`{"id":"q1","method":"item/commandExecution/requestApproval","params":%s}`, m.Params)
+			emit(`{"id":"q1","method":"item/commandExecution/requestApproval","params":%s}`, params)
 			emit(`{"id":%s,"result":null}`, m.ID)
 		case "ignore":
 		case "garbage":
@@ -85,7 +86,7 @@ func fakeServer(mode string) int {
 		}
 	}
 	if path := os.Getenv("FAKE_EOF_FILE"); path != "" {
-		_ = os.WriteFile(path, []byte("clean"), 0o600)
+		_ = os.WriteFile(path, []byte("clean"), 0o600) //nolint:gosec // G703: the path is set by the test
 	}
 	return 0
 }
