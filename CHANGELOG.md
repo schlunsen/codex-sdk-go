@@ -6,6 +6,52 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-10-09
+
+### Added
+- `TurnOptions.CyberAccessProgram` (`standard`, `daybreak_blue`, `daybreak_red`)
+  and `WithCyberAccessProgram`, passed per turn as `--cyber-access-program`.
+  Experimental; mirrors `cyberAccessProgram` in the TypeScript SDK
+  (openai/codex#49939).
+
+## [0.2.0] - 2026-10-03
+
+### Added
+- Typed `CollabToolCallItem` (`collab_tool_call`) with `CollabTool`,
+  `CollabToolCallStatus` and `CollabAgentStatus`, matching newer codex CLI output.
+
+## [0.1.2] - 2026-09-06
+
+### Fixed
+- `StreamedTurn.Close` no longer blocks when a terminal event is waiting behind
+  a full event buffer, and continues draining output during session persistence.
+- Oversized JSONL output terminates the child process and preserves the scanner
+  error instead of waiting indefinitely for a blocked writer.
+- Clean process exits without a terminal turn event return `ErrIncompleteTurn`
+  from both collected and streamed turns.
+- Relative working directories resolve once, avoiding applying the directory
+  twice through the process working directory and `--cd`.
+
+## [0.1.1] - 2026-09-06
+
+### Added
+- `StreamedTurn.Close` to release a streamed turn without cancelling the
+  caller's context: kills the codex process while the turn is in progress,
+  or waits for a clean exit once `turn.completed` / `turn.failed` was delivered
+- `types.IsConfigError` helper, matching the other `Is*` error helpers
+- `codex.ErrClosed`, returned by `StreamedTurn.Err`/`Close` when `Close` stopped
+  an in-progress turn, so it is distinguishable from the caller's own context
+  being cancelled
+
+### Changed
+- On Unix, codex now runs in its own process group and cancellation sends
+  `SIGINT` to that group (codex aborts the turn and kills the shell command it
+  is running), escalating to `SIGKILL` after one second. Agent-spawned
+  commands no longer outlive a cancelled turn, and cancellation no longer
+  waits out `WaitDelay` on a pipe held by a grandchild.
+- `Thread.Run` returns the context error if the context was cancelled before
+  `turn.completed` arrived, even when codex exited cleanly.
+
 ## [0.1.0] - 2026-09-06
 
 Initial release. Feature parity with `@openai/codex-sdk` (TypeScript).
@@ -30,5 +76,9 @@ Initial release. Feature parity with `@openai/codex-sdk` (TypeScript).
 - Typed errors: `CLINotFoundError`, `ExecError`, `TurnFailedError`,
   `ThreadStreamError`, `ParseError`, `ConfigError`
 
-[Unreleased]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.2...v0.2.0
+[0.1.2]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/schlunsen/codex-sdk-go/releases/tag/v0.1.0

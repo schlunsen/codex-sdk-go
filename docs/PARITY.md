@@ -9,13 +9,14 @@ its Go equivalent.
 | `codex.startThread(opts)` | `client.StartThread(opts)` |
 | `codex.resumeThread(id, opts)` | `client.ResumeThread(id, opts)` |
 | `thread.run(input, turnOpts)` | `thread.Run(ctx, prompt, turnOpts)` / `thread.RunInputs(ctx, inputs, turnOpts)` |
-| `thread.runStreamed(input)` → `{ events }` | `thread.RunStreamed(ctx, prompt, nil)` → `*StreamedTurn` (`Events()`, `Err()`) |
+| `thread.runStreamed(input)` → `{ events }` | `thread.RunStreamed(ctx, prompt, nil)` → `*StreamedTurn` (`Events()`, `Err()`, `Close()`) |
 | `thread.id` | `thread.ID()` |
 | `Turn { items, finalResponse, usage }` | `codex.Turn { Items, FinalResponse, Usage }` |
 | `Input = string \| UserInput[]` | `string` for `Run`, `[]types.UserInput` for `RunInputs` |
 | `{ type: "text", text }` | `types.TextInput(text)` |
 | `{ type: "local_image", path }` | `types.LocalImageInput(path)` |
 | `TurnOptions.outputSchema` | `types.TurnOptions.OutputSchema` (`map[string]any`) |
+| `TurnOptions.cyberAccessProgram` | `types.TurnOptions.CyberAccessProgram` (`types.CyberAccessProgram`) |
 | `TurnOptions.signal` (AbortSignal) | `context.Context` passed to `Run*` |
 | `CodexOptions.codexPathOverride` | `CodexOptions.CodexPathOverride` |
 | `CodexOptions.baseUrl` | `CodexOptions.BaseURL` |
@@ -51,5 +52,11 @@ its Go equivalent.
   `@openai/codex` npm package. This SDK checks `CODEX_PATH`, `PATH`, then
   common install locations (npm global, Homebrew, bun, cargo).
 - **`cache_write_input_tokens`** defaults to `0` when absent, matching the TS SDK.
-- **Process cleanup.** Cancelling the context kills the codex process and
-  unblocks readers even if grandchildren keep stdout open.
+- **Process cleanup.** Cancelling the context interrupts codex (Unix: `SIGINT`
+  to its process group so codex kills the shell command it is running, then
+  `SIGKILL` after a one-second grace) and unblocks readers even if something
+  keeps stdout open.
+- **Early close.** `StreamedTurn.Close` stops a streamed turn and reaps the
+  process without cancelling the caller's context (or, once `turn.completed` /
+  `turn.failed` was delivered, waits for a clean exit) and reports
+  `codex.ErrClosed`. The TS SDK has only `AbortSignal`.

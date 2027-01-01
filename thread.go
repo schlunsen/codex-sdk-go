@@ -3,11 +3,13 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/schlunsen/codex-sdk-go/internal/transport"
 	"github.com/schlunsen/codex-sdk-go/types"
@@ -24,27 +26,64 @@ type Turn struct {
 	Usage *types.Usage
 }
 
+// ErrClosed is returned by StreamedTurn.Err and StreamedTurn.Close when Close
+// stopped a turn that was still in progress. It is distinct from the context
+// errors so callers can tell a deliberate close from an upstream cancellation.
+var ErrClosed = errors.New("codex: streamed turn closed")
+
+// ErrIncompleteTurn means the process exited successfully without reporting
+// turn.completed or turn.failed.
+var ErrIncompleteTurn = errors.New("codex: stream ended without a terminal turn event")
+
 // StreamedTurn is the result of Thread.RunStreamed. Read events from Events
 // until it is closed, then call Err to learn how the turn ended.
 type StreamedTurn struct {
-	events <-chan types.ThreadEvent
-	done   chan struct{}
-	err    error
-	mu     sync.Mutex
+	events       <-chan types.ThreadEvent
+	done         chan struct{}
+	cancel       context.CancelFunc
+	stopDelivery chan struct{}
+	closeOnce    sync.Once
+	// turnEnded is set once turn.completed or turn.failed has been parsed,
+	// so Close can let codex finish persisting the session instead of killing it.
+	turnEnded atomic.Bool
+	err       error
+	mu        sync.Mutex
 }
 
 // Events yields thread events as they are produced. It is closed when the
-// turn ends, the process exits, or the context is cancelled.
+// turn ends, the process exits, the context is cancelled, or Close is called.
 func (s *StreamedTurn) Events() <-chan types.ThreadEvent { return s.events }
 
 // Err blocks until the stream has finished and returns the terminal error:
 // nil on success, *types.ExecError if codex exited non-zero, *types.ParseError
-// on malformed output, or the context error on cancellation.
+// on malformed output, ErrIncompleteTurn on missing terminal events,
+// the context error on cancellation, or ErrClosed if
+// Close stopped the turn.
 func (s *StreamedTurn) Err() error {
 	<-s.done
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.err
+}
+
+// Close releases the turn and waits for cleanup. If the turn is still in
+// progress the codex process (and, on Unix, its whole process group) is
+// killed and Close returns ErrClosed.
+// If turn.completed or turn.failed has already been delivered, codex is left
+// to exit on its own (so the session is persisted) and Close returns the
+// turn's terminal error, exactly like Err. Close is safe to call more than
+// once and from a goroutine other than the one reading Events.
+func (s *StreamedTurn) Close() error {
+	if s.cancel == nil {
+		return fmt.Errorf("codex: Close on zero-value StreamedTurn")
+	}
+	s.closeOnce.Do(func() {
+		if !s.turnEnded.Load() {
+			s.cancel()
+		}
+		close(s.stopDelivery)
+	})
+	return s.Err()
 }
 
 func (s *StreamedTurn) setErr(err error) {
@@ -134,6 +173,11 @@ func (t *Thread) RunInputs(ctx context.Context, inputs []types.UserInput, turnOp
 	if streamErr != nil {
 		return nil, &types.ThreadStreamError{Message: streamErr.Message}
 	}
+	if turn.Usage == nil && ctx.Err() != nil {
+		// No turn.completed arrived and the context is done: codex was
+		// interrupted, even if it happened to exit cleanly.
+		return nil, ctx.Err()
+	}
 	return turn, nil
 }
 
@@ -159,25 +203,35 @@ func (t *Thread) RunStreamedInputs(ctx context.Context, inputs []types.UserInput
 		return nil, err
 	}
 
+	// Own a cancel here rather than delegating Close to transport.Stream.Close:
+	// the latter only closes stream.Lines(), which cannot unblock the
+	// `events <- ev` send below when the consumer has stopped reading. The
+	// deferred cancel also releases this child from a long-lived parent ctx.
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+
 	stream, err := t.exec.Run(ctx, transport.RunArgs{
-		Input:            prompt,
-		ThreadID:         t.ID(),
-		Images:           images,
-		OutputSchemaFile: schemaPath,
-		BaseURL:          t.options.BaseURL,
-		APIKey:           t.options.APIKey,
-		Thread:           t.threadOptions,
+		Input:              prompt,
+		ThreadID:           t.ID(),
+		Images:             images,
+		OutputSchemaFile:   schemaPath,
+		CyberAccessProgram: turnOptions.CyberAccessProgram,
+		BaseURL:            t.options.BaseURL,
+		APIKey:             t.options.APIKey,
+		Thread:             t.threadOptions,
 	})
 	if err != nil {
+		cancel()
 		cleanup()
 		return nil, err
 	}
 
 	events := make(chan types.ThreadEvent, 64)
-	st := &StreamedTurn{events: events, done: make(chan struct{})}
+	st := &StreamedTurn{events: events, done: make(chan struct{}), cancel: cancel, stopDelivery: make(chan struct{})}
 
 	go func() {
 		defer close(st.done)
+		defer cancel()
 		defer cleanup()
 		defer close(events)
 
@@ -191,11 +245,18 @@ func (t *Thread) RunStreamedInputs(ctx context.Context, inputs []types.UserInput
 			switch e := ev.(type) {
 			case *types.ThreadStartedEvent:
 				t.setID(e.ThreadID)
+			case *types.TurnCompletedEvent, *types.TurnFailedEvent:
+				// Mark before delivering so a consumer that calls Close as
+				// soon as it sees this event never races the flag.
+				st.turnEnded.Store(true)
 			}
 			select {
 			case events <- ev:
+			case <-st.stopDelivery:
+				// Keep draining transport output so session persistence can
+				// finish, even when the consumer has stopped reading events.
 			case <-ctx.Done():
-				st.setErr(ctx.Err())
+				st.setErr(closedErr(parent, ctx.Err()))
 				_ = stream.Close()
 				return
 			}
@@ -204,11 +265,27 @@ func (t *Thread) RunStreamedInputs(ctx context.Context, inputs []types.UserInput
 		for range stream.Lines() {
 		}
 		if err := stream.Err(); err != nil {
-			st.setErr(err)
+			st.setErr(closedErr(parent, err))
+		} else if !st.turnEnded.Load() {
+			if ctx.Err() != nil {
+				st.setErr(closedErr(parent, ctx.Err()))
+			} else {
+				st.setErr(ErrIncompleteTurn)
+			}
 		}
 	}()
 
 	return st, nil
+}
+
+// closedErr maps a cancellation of the internal context to ErrClosed when the
+// caller's own context is still live, i.e. when Close (not the caller) stopped
+// the turn. Any other error is returned unchanged.
+func closedErr(parent context.Context, err error) error {
+	if errors.Is(err, context.Canceled) && parent.Err() == nil {
+		return ErrClosed
+	}
+	return err
 }
 
 func normalizeInputs(inputs []types.UserInput) (string, []string) {

@@ -104,6 +104,8 @@ if err := stream.Err(); err != nil { // nil on success; *types.ExecError, *types
 }
 ```
 
+To stop a turn early without cancelling your context, call `stream.Close()`. While the turn is in progress it kills the codex process, closes `Events()`, and returns `codex.ErrClosed` (distinct from the context errors, so an `errgroup` or retry loop can tell a deliberate close from an upstream abort). Once `turn.completed` or `turn.failed` has been delivered, `Close` no longer kills anything — codex is left to exit and persist the session — and it returns the same error `Err()` would, so `defer stream.Close()` releases event delivery while allowing session persistence to finish. A clean process exit without `turn.completed` or `turn.failed` returns `codex.ErrIncompleteTurn`.
+
 ### Structured output
 
 ```go
@@ -198,7 +200,7 @@ types.NewCodexOptions().
 
 ### Cancellation
 
-Every `Run*` method takes a `context.Context`. Cancelling it kills the codex process and closes the event channel; `stream.Err()` / `Run` return `context.Canceled` or `context.DeadlineExceeded`.
+Every `Run*` method takes a `context.Context`. Cancelling it stops the codex process and closes the event channel; `stream.Err()` / `Run` return `context.Canceled` or `context.DeadlineExceeded`. On Unix the SDK first sends `SIGINT` to codex's process group — codex aborts the turn and kills the shell command it is running — and escalates to `SIGKILL` of the group if codex has not exited within a second. On Windows the process is killed outright.
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -239,6 +241,7 @@ Events implement `types.ThreadEvent`; items implement `types.ThreadItem`. Unknow
 | `command_execution` | `Command`, `AggregatedOutput`, `ExitCode`, `Status` |
 | `file_change` | `Changes[]{Path, Kind}`, `Status` |
 | `mcp_tool_call` | `Server`, `Tool`, `Arguments`, `Result`, `Error`, `Status` |
+| `collab_tool_call` | `Tool`, `SenderThreadID`, `ReceiverThreadIDs`, `Prompt`, `AgentsStates`, `Status` |
 | `web_search` | `Query` |
 | `todo_list` | `Items[]{Text, Completed}` |
 | `error` | `Message` |
@@ -265,6 +268,7 @@ go run ./examples/streaming "Run the tests and summarize what fails"
 
 ```bash
 make test-race   # unit tests against a fake codex binary (no network)
+make test-live   # smoke test against a real codex CLI (needs codex login or CODEX_API_KEY)
 make examples    # compile examples
 make lint        # go vet + golangci-lint
 make coverage    # HTML coverage report
