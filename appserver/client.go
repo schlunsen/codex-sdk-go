@@ -397,7 +397,7 @@ func (c *Client) Err() error {
 
 // Close shuts the server down and waits for it to exit. The server gets a
 // moment to finish cleanly, then it is killed. Close returns nil unless the
-// connection had already failed. It is safe to call more than once.
+// connection had already failed or been cancelled. It is safe to call more than once.
 func (c *Client) Close() error {
 	c.discardOnce.Do(func() { close(c.discard) })
 	c.shutdown(ErrClosed)
