@@ -10,7 +10,7 @@
 
 > ⚠️ Not affiliated with or endorsed by OpenAI.
 
-Embed the Codex coding agent in Go services, CLIs and CI jobs. The SDK spawns the `codex` CLI with `exec --experimental-json`, writes your prompt to stdin, and streams structured JSONL events back — the same mechanism the TypeScript SDK uses, with idiomatic Go on top: `context` for cancellation, channels for streaming, typed events and errors, and zero third-party dependencies.
+Embed the Codex coding agent in Go services, CLIs and CI jobs. The SDK spawns the `codex` CLI with `exec --experimental-json`, writes your prompt to stdin, and streams structured JSONL events back, with idiomatic Go on top: `context` for cancellation, channels for streaming, typed events and errors, and zero third-party dependencies.
 
 ## Features
 
@@ -236,15 +236,19 @@ Events implement `types.ThreadEvent`; items implement `types.ThreadItem`. Unknow
 
 | Item | Key fields |
 |---|---|
-| `agent_message` | `Text` |
+| `agent_message` | `Text`, `Phase` |
 | `reasoning` | `Text` |
 | `command_execution` | `Command`, `AggregatedOutput`, `ExitCode`, `Status` |
-| `file_change` | `Changes[]{Path, Kind}`, `Status` |
-| `mcp_tool_call` | `Server`, `Tool`, `Arguments`, `Result`, `Error`, `Status` |
+| `file_change` | `Changes[]{Path, PathURI, MovePathURI, Kind}`, `Status` |
+| `mcp_tool_call` | `Server`, `Tool`, `Arguments`, `Progress`, `Result`, `Error`, `Status` |
 | `collab_tool_call` | `Tool`, `SenderThreadID`, `ReceiverThreadIDs`, `Prompt`, `AgentsStates`, `Status` |
-| `web_search` | `Query` |
+| `web_search` | `CallID`, `Query`, `Action`, `Results` |
 | `todo_list` | `Items[]{Text, Completed}` |
-| `error` | `Message` |
+| `tool_call` | `Tool` |
+| `function_call_output` | `Name` |
+| `hook_prompt` | — |
+| `sub_agent_activity` | `Kind` |
+| `error` | `Message`, `Severity` |
 
 ## CLI discovery
 

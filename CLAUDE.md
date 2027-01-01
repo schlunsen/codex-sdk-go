@@ -31,7 +31,8 @@ make coverage      # HTML coverage report
 ## Rules
 
 - Never commit directly to `main`; use `feature/`, `fix/`, `docs/`, `chore/` branches and open a PR.
-- Keep `internal/transport/args.go` ordering identical to `exec.ts` in the TS SDK.
+- Keep `internal/transport/args.go` ordering stable: config, raw overrides, SDK-managed settings, then thread options. It came from the TS SDK's `exec.ts`, which upstream removed when it moved to `codex app-server`.
+- Event/item types mirror `codex-rs/exec/src/exec_events.rs` in openai/codex.
 - Unknown event/item types must parse into `UnknownEvent`/`UnknownItem`, never error.
 - Update `CHANGELOG.md` and bump `VERSION` on release; the release workflow rejects mismatches.
 - Commit messages: `type: subject`. No "co-authored-by" trailers.

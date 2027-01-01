@@ -6,6 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+Brings event and item types up to date with codex CLI 0.180.0.
+
+### Added
+- Typed `ToolCallItem`, `FunctionCallOutputItem`, `HookPromptItem` and
+  `SubAgentActivityItem`.
+- `WebSearchItem.CallID`, `Action` and `Results`; `McpToolCallItem.Progress`;
+  `FileUpdateChange.PathURI` and `MovePathURI`; `ErrorItem.Severity`.
+- `CommandExecutionDeclined`, `PatchApplyInProgress`,
+  `CollabToolCallInterrupted`, `WebSearchIndexed`, and the `send_message`,
+  `followup_task`, `interrupt_agent` and `list_agents` collab tools.
+
+### Changed
+- `tool_call`, `function_call_output`, `hook_prompt` and `sub_agent_activity`
+  items no longer decode to `*types.UnknownItem`. Update any code that matches
+  them there.
+
 ## [0.3.1] - 2027-01-01
 
 ### Fixed
@@ -90,7 +108,8 @@ Initial release. Feature parity with `@openai/codex-sdk` (TypeScript).
 - Typed errors: `CLINotFoundError`, `ExecError`, `TurnFailedError`,
   `ThreadStreamError`, `ParseError`, `ConfigError`
 
-[Unreleased]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/schlunsen/codex-sdk-go/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.2...v0.2.0

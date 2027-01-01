@@ -16,6 +16,11 @@ const (
 	ItemTypeWebSearch        = "web_search"
 	ItemTypeTodoList         = "todo_list"
 	ItemTypeError            = "error"
+
+	ItemTypeToolCall           = "tool_call"
+	ItemTypeFunctionCallOutput = "function_call_output"
+	ItemTypeHookPrompt         = "hook_prompt"
+	ItemTypeSubAgentActivity   = "sub_agent_activity"
 )
 
 // CommandExecutionStatus is the status of a command execution.
@@ -25,6 +30,8 @@ const (
 	CommandExecutionInProgress CommandExecutionStatus = "in_progress"
 	CommandExecutionCompleted  CommandExecutionStatus = "completed"
 	CommandExecutionFailed     CommandExecutionStatus = "failed"
+	// CommandExecutionDeclined means the command was refused and never ran.
+	CommandExecutionDeclined CommandExecutionStatus = "declined"
 )
 
 // PatchChangeKind indicates the type of a file change.
@@ -40,8 +47,9 @@ const (
 type PatchApplyStatus string
 
 const (
-	PatchApplyCompleted PatchApplyStatus = "completed"
-	PatchApplyFailed    PatchApplyStatus = "failed"
+	PatchApplyInProgress PatchApplyStatus = "in_progress"
+	PatchApplyCompleted  PatchApplyStatus = "completed"
+	PatchApplyFailed     PatchApplyStatus = "failed"
 )
 
 // McpToolCallStatus is the status of an MCP tool call.
@@ -70,19 +78,24 @@ const (
 type CollabToolCallStatus string
 
 const (
-	CollabToolCallInProgress CollabToolCallStatus = "in_progress"
-	CollabToolCallCompleted  CollabToolCallStatus = "completed"
-	CollabToolCallFailed     CollabToolCallStatus = "failed"
+	CollabToolCallInProgress  CollabToolCallStatus = "in_progress"
+	CollabToolCallCompleted   CollabToolCallStatus = "completed"
+	CollabToolCallFailed      CollabToolCallStatus = "failed"
+	CollabToolCallInterrupted CollabToolCallStatus = "interrupted"
 )
 
 // CollabTool identifies a collab tool.
 type CollabTool string
 
 const (
-	CollabToolSpawnAgent CollabTool = "spawn_agent"
-	CollabToolSendInput  CollabTool = "send_input"
-	CollabToolWait       CollabTool = "wait"
-	CollabToolCloseAgent CollabTool = "close_agent"
+	CollabToolSpawnAgent     CollabTool = "spawn_agent"
+	CollabToolSendInput      CollabTool = "send_input"
+	CollabToolWait           CollabTool = "wait"
+	CollabToolCloseAgent     CollabTool = "close_agent"
+	CollabToolSendMessage    CollabTool = "send_message"
+	CollabToolFollowupTask   CollabTool = "followup_task"
+	CollabToolInterruptAgent CollabTool = "interrupt_agent"
+	CollabToolListAgents     CollabTool = "list_agents"
 )
 
 // CollabAgentStatus is the status of a collab agent.
@@ -97,6 +110,31 @@ const (
 	CollabAgentShutdown    CollabAgentStatus = "shutdown"
 	CollabAgentNotFound    CollabAgentStatus = "not_found"
 )
+
+// SubAgentActivityKind is what happened to a sub-agent.
+type SubAgentActivityKind string
+
+const (
+	SubAgentInteracted  SubAgentActivityKind = "interacted"
+	SubAgentInterrupted SubAgentActivityKind = "interrupted"
+	SubAgentCompleted   SubAgentActivityKind = "completed"
+)
+
+// WebSearchActionType is the operation a web search performed.
+type WebSearchActionType string
+
+const (
+	WebSearchActionSearch     WebSearchActionType = "search"
+	WebSearchActionOpenPage   WebSearchActionType = "open_page"
+	WebSearchActionFindInPage WebSearchActionType = "find_in_page"
+	WebSearchActionOther      WebSearchActionType = "other"
+)
+
+// ErrorSeverity qualifies an ErrorItem.
+type ErrorSeverity string
+
+// ErrorSeverityWarning marks an ErrorItem that is only a warning.
+const ErrorSeverityWarning ErrorSeverity = "warning"
 
 // ThreadItem is implemented by every item that can appear in a thread.
 //
@@ -157,8 +195,12 @@ func (i *CommandExecutionItem) ItemID() string   { return i.ID }
 
 // FileUpdateChange is a single file change within a patch.
 type FileUpdateChange struct {
-	Path string          `json:"path"`
-	Kind PatchChangeKind `json:"kind"`
+	Path string `json:"path"`
+	// PathURI is the environment-qualified source path, when known.
+	PathURI string `json:"path_uri,omitempty"`
+	// MovePathURI is the environment-qualified rename destination, when known.
+	MovePathURI string          `json:"move_path_uri,omitempty"`
+	Kind        PatchChangeKind `json:"kind"`
 }
 
 // FileChangeItem is a set of file changes by the agent. Emitted once the
@@ -175,8 +217,8 @@ type FileChangeItem struct {
 func (i *FileChangeItem) ItemType() string { return ItemTypeFileChange }
 func (i *FileChangeItem) ItemID() string   { return i.ID }
 
-// McpToolCallResult is the result payload returned by an MCP server for a
-// successful call.
+// McpToolCallResult is the result payload returned by an MCP server. It can
+// accompany a failed call when the tool itself reported the error.
 type McpToolCallResult struct {
 	Content           []json.RawMessage `json:"content"`
 	Meta              json.RawMessage   `json:"_meta,omitempty"`
@@ -200,7 +242,10 @@ type McpToolCallItem struct {
 	Tool string `json:"tool"`
 	// Arguments are the arguments forwarded to the tool invocation.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
-	// Result is the result payload for successful calls.
+	// Progress is the latest task status message, set on item.updated events.
+	Progress string `json:"progress,omitempty"`
+	// Result is the result payload when the server returned one, including
+	// tool errors.
 	Result *McpToolCallResult `json:"result,omitempty"`
 	// Error is the error reported for failed calls.
 	Error *McpToolCallError `json:"error,omitempty"`
@@ -239,12 +284,32 @@ type CollabToolCallItem struct {
 func (i *CollabToolCallItem) ItemType() string { return ItemTypeCollabToolCall }
 func (i *CollabToolCallItem) ItemID() string   { return i.ID }
 
+// WebSearchAction is the operation performed by a web search. Which fields are
+// set depends on Type.
+type WebSearchAction struct {
+	Type WebSearchActionType `json:"type"`
+	// Query and Queries are set for WebSearchActionSearch.
+	Query   string   `json:"query,omitempty"`
+	Queries []string `json:"queries,omitempty"`
+	// URL is set for WebSearchActionOpenPage and WebSearchActionFindInPage.
+	URL string `json:"url,omitempty"`
+	// Pattern is set for WebSearchActionFindInPage.
+	Pattern string `json:"pattern,omitempty"`
+}
+
 // WebSearchItem captures a web search request. Completes when results are
 // returned to the agent.
 type WebSearchItem struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Query string `json:"query"`
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	// CallID is the search call id. Older CLIs omit it and report the call id
+	// as ID instead.
+	CallID string `json:"call_id,omitempty"`
+	Query  string `json:"query"`
+	// Action is the operation performed; nil on older CLIs.
+	Action *WebSearchAction `json:"action,omitempty"`
+	// Results are the raw JSON results, when the search returned them.
+	Results []json.RawMessage `json:"results,omitempty"`
 }
 
 func (i *WebSearchItem) ItemType() string { return ItemTypeWebSearch }
@@ -267,15 +332,59 @@ type TodoListItem struct {
 func (i *TodoListItem) ItemType() string { return ItemTypeTodoList }
 func (i *TodoListItem) ItemID() string   { return i.ID }
 
-// ErrorItem describes a non-fatal error surfaced as an item.
+// ErrorItem describes a non-fatal error or warning surfaced as an item.
 type ErrorItem struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	// Severity is ErrorSeverityWarning for warnings, otherwise empty.
+	Severity ErrorSeverity `json:"severity,omitempty"`
 }
 
 func (i *ErrorItem) ItemType() string { return ItemTypeError }
 func (i *ErrorItem) ItemID() string   { return i.ID }
+
+// ToolCallItem is a tool attempt that has no richer item type. Its inputs and
+// outputs are not reported.
+type ToolCallItem struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Tool string `json:"tool"`
+}
+
+func (i *ToolCallItem) ItemType() string { return ItemTypeToolCall }
+func (i *ToolCallItem) ItemID() string   { return i.ID }
+
+// FunctionCallOutputItem is a named result supplied to the thread, independent
+// of a new tool invocation.
+type FunctionCallOutputItem struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+func (i *FunctionCallOutputItem) ItemType() string { return ItemTypeFunctionCallOutput }
+func (i *FunctionCallOutputItem) ItemID() string   { return i.ID }
+
+// HookPromptItem reports that a hook added a prompt. Its text is not reported.
+type HookPromptItem struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
+func (i *HookPromptItem) ItemType() string { return ItemTypeHookPrompt }
+func (i *HookPromptItem) ItemID() string   { return i.ID }
+
+// SubAgentActivityItem reports activity of a sub-agent. Spawns are reported as
+// CollabToolCallItem instead.
+type SubAgentActivityItem struct {
+	ID   string               `json:"id"`
+	Type string               `json:"type"`
+	Kind SubAgentActivityKind `json:"kind"`
+}
+
+func (i *SubAgentActivityItem) ItemType() string { return ItemTypeSubAgentActivity }
+func (i *SubAgentActivityItem) ItemID() string   { return i.ID }
 
 // UnknownItem is returned for item types this SDK does not know about yet,
 // so that newer CLI versions do not break consumers. Raw holds the original
@@ -320,6 +429,14 @@ func ParseThreadItem(data []byte) (ThreadItem, error) {
 		item = &TodoListItem{}
 	case ItemTypeError:
 		item = &ErrorItem{}
+	case ItemTypeToolCall:
+		item = &ToolCallItem{}
+	case ItemTypeFunctionCallOutput:
+		item = &FunctionCallOutputItem{}
+	case ItemTypeHookPrompt:
+		item = &HookPromptItem{}
+	case ItemTypeSubAgentActivity:
+		item = &SubAgentActivityItem{}
 	case "":
 		return nil, &ParseError{Line: string(data), Err: fmt.Errorf("item is missing \"type\"")}
 	default:

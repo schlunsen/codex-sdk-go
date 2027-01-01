@@ -77,6 +77,10 @@ func TestParseThreadItemAllTypes(t *testing.T) {
 		{`{"id":"1","type":"web_search","query":"q"}`, ItemTypeWebSearch},
 		{`{"id":"1","type":"todo_list","items":[]}`, ItemTypeTodoList},
 		{`{"id":"1","type":"error","message":"m"}`, ItemTypeError},
+		{`{"id":"1","type":"tool_call","tool":"view_image"}`, ItemTypeToolCall},
+		{`{"id":"1","type":"function_call_output","name":"lookup"}`, ItemTypeFunctionCallOutput},
+		{`{"id":"1","type":"hook_prompt"}`, ItemTypeHookPrompt},
+		{`{"id":"1","type":"sub_agent_activity","kind":"completed"}`, ItemTypeSubAgentActivity},
 		{`{"id":"1","type":"brand_new","foo":"bar"}`, "brand_new"},
 	}
 	for _, c := range cases {

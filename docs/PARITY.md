@@ -3,6 +3,12 @@
 This SDK tracks the official TypeScript SDK. The table maps each TS concept to
 its Go equivalent.
 
+**The transports now differ.** The TypeScript SDK runs turns through
+`codex app-server`; this SDK runs `codex exec --experimental-json`. Event and
+item types match what `codex exec` 0.180.0 emits. TypeScript features that need
+app-server are not available here yet, including steering, turn notifications,
+function tools, approvals and prompts, and thread management.
+
 | TypeScript | Go |
 |---|---|
 | `new Codex(options)` | `codex.New(&types.CodexOptions{...})` |

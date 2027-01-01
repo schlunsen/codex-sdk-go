@@ -39,6 +39,7 @@ type WebSearchMode string
 const (
 	WebSearchDisabled WebSearchMode = "disabled"
 	WebSearchCached   WebSearchMode = "cached"
+	WebSearchIndexed  WebSearchMode = "indexed"
 	WebSearchLive     WebSearchMode = "live"
 )
 

@@ -95,7 +95,15 @@ func printItem(prefix string, item types.ThreadItem) {
 			fmt.Printf("%s [%s] %s\n", prefix, mark, todo.Text)
 		}
 	case *types.ErrorItem:
-		fmt.Printf("%s error: %s\n", prefix, it.Message)
+		label := "error"
+		if it.Severity == types.ErrorSeverityWarning {
+			label = "warning"
+		}
+		fmt.Printf("%s %s: %s\n", prefix, label, it.Message)
+	case *types.ToolCallItem:
+		fmt.Printf("%s tool %s\n", prefix, it.Tool)
+	case *types.SubAgentActivityItem:
+		fmt.Printf("%s sub-agent %s\n", prefix, it.Kind)
 	default:
 		fmt.Printf("%s %s (%s)\n", prefix, item.ItemType(), item.ItemID())
 	}
