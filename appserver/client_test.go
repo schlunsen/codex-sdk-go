@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,7 @@ func fakeServer(mode string) int {
 		fmt.Fprintln(os.Stderr, "Error: bad config, key="+os.Getenv("TEST_API_KEY")+" Authorization: Bearer abcdefghijkl")
 		return 3
 	case "mute":
+		fmt.Fprintln(os.Stderr, "waiting for a lock")
 		time.Sleep(time.Minute)
 	}
 	in := bufio.NewScanner(os.Stdin)
@@ -72,6 +74,14 @@ func fakeServer(mode string) int {
 			emit(`{"id":"q1","method":"item/commandExecution/requestApproval","params":%s}`, params)
 			emit(`{"id":%s,"result":null}`, m.ID)
 		case "ignore":
+		case "dying":
+			// Stop reading, then exit after the client has had time to write.
+			_ = os.Stdin.Close()
+			for i := 0; i < 100; i++ {
+				emit(`{"method":"tick","params":%d}`, i)
+			}
+			time.Sleep(300 * time.Millisecond)
+			return 5
 		case "garbage":
 			emit("not json")
 		case "crash":
@@ -235,6 +245,9 @@ func TestServerRequests(t *testing.T) {
 		{"refused by default", nil,
 			`{"id":"q1","result":null,"error":{"code":-32601,"message":"client does not support item/commandExecution/requestApproval"}}`},
 		{"answered", func(_ context.Context, r Request) (any, error) {
+			if string(r.ID) != `"q1"` {
+				return nil, fmt.Errorf("request id = %s", r.ID)
+			}
 			return map[string]any{"decision": "accept", "params": r.Params}, nil
 		}, `{"id":"q1","result":{"decision":"accept","params":{"x":1}},"error":null}`},
 		{"rpc error", func(context.Context, Request) (any, error) {
@@ -337,6 +350,7 @@ func TestContextCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
+	<-c.Done()
 	if err := c.Err(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Err = %v", err)
 	}
@@ -379,6 +393,82 @@ func TestServerExitDeliversLastMessages(t *testing.T) {
 	}
 }
 
+// A failed write must not hide what the server said before it died.
+func TestFailedWriteKeepsNotifications(t *testing.T) {
+	c := start(t, fakeOptions(t, "ok"))
+	ctx := testContext(t)
+	if err := c.Notify(ctx, "dying", nil); err != nil {
+		t.Fatal(err)
+	}
+	for c.Notify(ctx, "ignore", nil) == nil { // until the broken pipe is noticed
+		time.Sleep(time.Millisecond)
+	}
+	<-c.Done()
+	next(t, c, "seen")
+	for i := 0; i < 100; i++ {
+		next(t, c, "tick")
+	}
+	if _, ok := <-c.Notifications(); ok {
+		t.Error("notifications not closed")
+	}
+	var exit *ExitError
+	if !errors.As(c.Err(), &exit) || exit.ExitCode != 5 {
+		t.Errorf("Err = %v", c.Err())
+	}
+}
+
+func TestErrIsSetOnceNotificationsClose(t *testing.T) {
+	c := start(t, fakeOptions(t, "ok"))
+	if err := c.Err(); err != nil {
+		t.Fatalf("Err while running = %v", err)
+	}
+	go func() { _ = c.Close() }()
+	for range c.Notifications() {
+	}
+	if err := c.Err(); !errors.Is(err, ErrClosed) {
+		t.Errorf("Err = %v", err)
+	}
+}
+
+func TestSendDuringShutdownHonorsContext(t *testing.T) {
+	setGrace(t, 2*time.Second)
+	c := start(t, fakeOptions(t, "stubborn"))
+	go func() { _ = c.Close() }()
+	<-c.stop
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	if err := c.Notify(ctx, "x", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+	if d := time.Since(begin); d > time.Second {
+		t.Errorf("Notify took %s", d)
+	}
+}
+
+func TestNoGoroutineLeakWithoutClose(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for i := 0; i < 10; i++ {
+		c, err := Start(context.Background(), fakeOptions(t, "ok"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Call(testContext(t), "last", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for range c.Notifications() {
+		}
+	}
+	var after int
+	for i := 0; i < 100; i++ {
+		if after = runtime.NumGoroutine(); after <= before+2 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Errorf("goroutines: %d before, %d after", before, after)
+}
+
 func TestInvalidMessage(t *testing.T) {
 	c := start(t, fakeOptions(t, "ok"))
 	err := c.Call(testContext(t), "garbage", nil, nil)
@@ -401,8 +491,9 @@ func TestStartupFailure(t *testing.T) {
 func TestStartupTimeout(t *testing.T) {
 	setGrace(t, 50*time.Millisecond)
 	opts := fakeOptions(t, "mute")
-	opts.StartupTimeout = 100 * time.Millisecond
-	if _, err := Start(testContext(t), opts); !errors.Is(err, context.DeadlineExceeded) {
+	opts.StartupTimeout = time.Second
+	_, err := Start(testContext(t), opts)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waiting for a lock") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -411,6 +502,11 @@ func TestStartErrors(t *testing.T) {
 	missing := &Options{CodexPath: filepath.Join(t.TempDir(), "nope")}
 	if _, err := Start(testContext(t), missing); !types.IsCLINotFoundError(err) {
 		t.Errorf("missing binary: %v", err)
+	}
+	badDir := fakeOptions(t, "ok")
+	badDir.Dir = filepath.Join(t.TempDir(), "nope")
+	if _, err := Start(testContext(t), badDir); !errors.Is(err, os.ErrNotExist) || types.IsCLINotFoundError(err) {
+		t.Errorf("missing directory: %v", err)
 	}
 	bad := fakeOptions(t, "ok")
 	bad.Config = types.ConfigObject{"x": struct{}{}}

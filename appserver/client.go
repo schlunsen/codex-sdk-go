@@ -105,10 +105,16 @@ type Options struct {
 // to ask the user, and may use the Client. ctx is cancelled when the
 // connection ends. Return an *RPCError with CodeMethodNotFound for methods the
 // handler does not know.
+//
+// Requests are not ordered with notifications: a handler can run before the
+// caller has read notifications that the server sent earlier.
 type RequestHandler func(ctx context.Context, req Request) (any, error)
 
 // Request is a request sent by the server.
 type Request struct {
+	// ID is the request's JSON id. The server's serverRequest/resolved
+	// notification repeats it as requestId when an answer is no longer needed.
+	ID     json.RawMessage
 	Method string
 	Params json.RawMessage
 }
@@ -140,6 +146,8 @@ type Client struct {
 	stop          chan struct{}     // closed when shutdown begins
 	done          chan struct{}     // closed once the process is reaped
 	stopOnce      sync.Once
+	discard       chan struct{} // closed by Close: drop queued notifications
+	discardOnce   sync.Once
 	killed        atomic.Bool
 	handlerCtx    context.Context
 
@@ -186,6 +194,7 @@ func Start(ctx context.Context, options *Options) (*Client, error) {
 		delivered:     make(chan struct{}),
 		stop:          make(chan struct{}),
 		done:          make(chan struct{}),
+		discard:       make(chan struct{}),
 		handlerCtx:    handlerCtx,
 		pending:       make(map[string]chan message),
 	}
@@ -209,9 +218,13 @@ func Start(ctx context.Context, options *Options) (*Client, error) {
 	grace := shutdownGrace
 	unwatch := context.AfterFunc(ctx, func() { c.shutdown(ctx.Err()) })
 	go c.write(stdin)
-	go c.deliver()
+	go c.deliver(ctx)
 	go func() {
-		<-c.stop
+		select {
+		case <-c.done:
+			return
+		case <-c.stop:
+		}
 		select {
 		case <-c.done:
 		case <-time.After(grace):
@@ -228,6 +241,10 @@ func Start(ctx context.Context, options *Options) (*Client, error) {
 
 	if err := c.initialize(ctx, options); err != nil {
 		_ = c.Close()
+		var exitErr *ExitError // already includes stderr
+		if text := stderr.tail(); text != "" && !errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("appserver: handshake failed: %w: %s", err, text)
+		}
 		return nil, fmt.Errorf("appserver: handshake failed: %w", err)
 	}
 	stderr.stopCapture()
@@ -249,6 +266,14 @@ func command(options *Options) (*exec.Cmd, error) {
 			return nil, fmt.Errorf("appserver: failed to resolve codex path: %w", err)
 		}
 		path = abs
+	}
+	if options.Dir != "" {
+		// os/exec reports a missing directory as if the executable were missing.
+		if info, err := os.Stat(options.Dir); err != nil {
+			return nil, fmt.Errorf("appserver: invalid working directory: %w", err)
+		} else if !info.IsDir() {
+			return nil, fmt.Errorf("appserver: working directory %s is not a directory", options.Dir)
+		}
 	}
 	overrides, err := config.Flatten(options.Config)
 	if err != nil {
@@ -298,6 +323,9 @@ func (c *Client) ServerInfo() ServerInfo { return c.info }
 
 // Call sends a request and waits for its response, which is decoded into
 // result unless result is nil. A refusal by the server is an *RPCError.
+//
+// Nil params are left out of the request. Codex rejects that for methods that
+// take parameters, even if all are optional: pass an empty map instead.
 //
 // Cancelling ctx stops the wait but does not undo the request: the server may
 // still act on it.
@@ -350,18 +378,18 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 
 // Notifications yields the server's notifications in order. Unread ones are
 // queued without limit, so that a slow reader never blocks Call; keep reading.
-// The channel is closed when the connection ends, after which Err says why.
-// Notifications still queued when Close is called are dropped.
+// The channel is closed after the connection has ended and the queue has been
+// read; Err then says why it ended. Close and cancelling the context passed to
+// Start drop whatever is still queued.
 func (c *Client) Notifications() <-chan Notification { return c.notifications }
 
 // Done is closed once the connection has ended and the process has exited.
 func (c *Client) Done() <-chan struct{} { return c.done }
 
-// Err blocks until the connection has ended and returns the reason: ErrClosed
-// after Close, the context's error after cancellation, an *ExitError if the
-// process exited by itself, or another error if communication failed.
+// Err returns nil until Done is closed, and then why the connection ended:
+// ErrClosed after Close, the context's error after cancellation, an *ExitError
+// if the process exited by itself, or another error if communication failed.
 func (c *Client) Err() error {
-	<-c.done
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.err
@@ -371,7 +399,9 @@ func (c *Client) Err() error {
 // moment to finish cleanly, then it is killed. Close returns nil unless the
 // connection had already failed. It is safe to call more than once.
 func (c *Client) Close() error {
+	c.discardOnce.Do(func() { close(c.discard) })
 	c.shutdown(ErrClosed)
+	<-c.done
 	if err := c.Err(); !errors.Is(err, ErrClosed) {
 		return err
 	}
@@ -437,7 +467,7 @@ func (c *Client) send(ctx context.Context, v any) error {
 	}
 	select {
 	case <-c.stop: // takes priority over a writer that is still accepting
-		return c.Err()
+		return c.ended(ctx)
 	default:
 	}
 	select {
@@ -446,9 +476,19 @@ func (c *Client) send(ctx context.Context, v any) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.stop:
-		return c.Err()
+		return c.ended(ctx)
 	case <-c.done:
 		return c.Err()
+	}
+}
+
+// ended waits for the connection that is shutting down and returns Err.
+func (c *Client) ended(ctx context.Context) error {
+	select {
+	case <-c.done:
+		return c.Err()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -503,7 +543,7 @@ func (c *Client) answer(m message) {
 	var result any
 	var err error = &RPCError{Code: CodeMethodNotFound, Message: "client does not support " + m.Method}
 	if c.onRequest != nil {
-		result, err = c.onRequest(c.handlerCtx, Request{Method: m.Method, Params: m.Params})
+		result, err = c.onRequest(c.handlerCtx, Request{ID: m.ID, Method: m.Method, Params: m.Params})
 	}
 	if err == nil {
 		// Encode here so that a bad result still gets the server an answer.
@@ -521,10 +561,14 @@ func (c *Client) answer(m message) {
 }
 
 // deliver queues notifications so that reading responses never waits for the
-// caller to read notifications.
-func (c *Client) deliver() {
-	defer close(c.notifications)
-	defer close(c.delivered)
+// caller to read notifications. If the connection fails, what was received
+// before that is still delivered: it may explain the failure.
+func (c *Client) deliver(ctx context.Context) {
+	defer func() {
+		close(c.delivered) // first, as the reader may be waiting to hand over more
+		<-c.done           // so that Err is set once the channel is closed
+		close(c.notifications)
+	}()
 	var queue []Notification
 	incoming := c.incoming
 	for incoming != nil || len(queue) > 0 {
@@ -543,7 +587,9 @@ func (c *Client) deliver() {
 		case out <- next:
 			queue[0] = Notification{} // release it for garbage collection
 			queue = queue[1:]
-		case <-c.stop:
+		case <-c.discard:
+			return
+		case <-ctx.Done():
 			return
 		}
 	}
