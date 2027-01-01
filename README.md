@@ -221,6 +221,34 @@ turn, err := thread.Run(ctx, prompt, nil)
 
 All support `errors.As`, and `Is*` helpers are provided.
 
+## App-server client
+
+The `appserver` package talks to `codex app-server`, the two-way protocol behind Codex's own clients. Use it when `exec` is not enough: streaming text as it is written, steering or interrupting a running turn, or answering approval requests.
+
+```go
+client, err := appserver.Start(ctx, &appserver.Options{
+	ClientInfo: appserver.ClientInfo{Name: "my_app", Version: "1.0"},
+	OnRequest: func(ctx context.Context, req appserver.Request) (any, error) {
+		if req.Method == "item/commandExecution/requestApproval" {
+			return map[string]any{"decision": "decline"}, nil
+		}
+		return nil, &appserver.RPCError{Code: appserver.CodeMethodNotFound, Message: "unsupported"}
+	},
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer client.Close()
+
+var started struct {
+	Thread struct{ ID string } `json:"thread"`
+}
+err = client.Call(ctx, "thread/start", map[string]any{"cwd": dir}, &started)
+// ... client.Call(ctx, "turn/start", ...), then read client.Notifications()
+```
+
+It covers the process, the handshake and message routing. Parameters and results are plain JSON for now; `codex app-server generate-json-schema --out DIR` lists them for your CLI version. OpenAI marks app-server as experimental, so methods can change between versions. See [`examples/app_server`](examples/app_server) for a full turn.
+
 ## Events and items
 
 Events implement `types.ThreadEvent`; items implement `types.ThreadItem`. Unknown types from newer CLI versions decode into `*types.UnknownEvent` / `*types.UnknownItem` with the raw JSON preserved, so upgrades never break your consumer.
@@ -263,6 +291,7 @@ The binary is resolved in order: `CodexOptions.CodexPathOverride` → `$CODEX_PA
 | [`examples/resume_thread`](examples/resume_thread) | Multi-turn + resume by id |
 | [`examples/structured_output`](examples/structured_output) | JSON schema output |
 | [`examples/with_images`](examples/with_images) | Text + image input |
+| [`examples/app_server`](examples/app_server) | Streaming text through `codex app-server` |
 
 ```bash
 go run ./examples/streaming "Run the tests and summarize what fails"
