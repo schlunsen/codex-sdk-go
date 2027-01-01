@@ -104,8 +104,8 @@ type ItemCompletedEvent struct {
 
 func (e *ItemCompletedEvent) EventType() string { return EventTypeItemCompleted }
 
-// ThreadErrorEvent represents an unrecoverable error emitted directly by the
-// event stream.
+// ThreadErrorEvent is an error reported by the event stream. It can precede a
+// retry that succeeds; use TurnFailedEvent to detect that the turn failed.
 type ThreadErrorEvent struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`

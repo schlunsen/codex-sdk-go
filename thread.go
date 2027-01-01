@@ -19,8 +19,10 @@ import (
 type Turn struct {
 	// Items are all items that completed during the turn, in order.
 	Items []types.ThreadItem
-	// FinalResponse is the text of the last agent_message item (JSON when
-	// structured output was requested).
+	// FinalResponse is the agent's answer (JSON when structured output was
+	// requested): the last agent_message with phase "final_answer", otherwise
+	// the last one without a phase. Commentary and partial answers are never
+	// selected, so it is empty if the turn produced nothing else.
 	FinalResponse string
 	// Usage is the token usage reported for the turn; nil if not reported.
 	Usage *types.Usage
@@ -135,12 +137,15 @@ func (t *Thread) RunInputs(ctx context.Context, inputs []types.UserInput, turnOp
 	turn := &Turn{}
 	var failure *types.ThreadError
 	var streamErr *types.ThreadErrorEvent
+	var answer answerSelector
 
 	for ev := range stream.Events() {
 		switch e := ev.(type) {
+		case *types.TurnStartedEvent:
+			answer = answerSelector{}
 		case *types.ItemCompletedEvent:
 			if msg, ok := e.Item.(*types.AgentMessageItem); ok {
-				turn.FinalResponse = msg.Text
+				answer.add(msg)
 			}
 			turn.Items = append(turn.Items, e.Item)
 		case *types.TurnCompletedEvent:
@@ -149,7 +154,9 @@ func (t *Thread) RunInputs(ctx context.Context, inputs []types.UserInput, turnOp
 		case *types.TurnFailedEvent:
 			failure = &e.Error
 		case *types.ThreadErrorEvent:
+			// Not necessarily fatal: codex also reports errors it retries.
 			streamErr = e
+			answer.retrying = true
 		}
 		if failure != nil {
 			break
@@ -166,19 +173,60 @@ func (t *Thread) RunInputs(ctx context.Context, inputs []types.UserInput, turnOp
 	}
 	if err != nil {
 		if streamErr != nil {
+			if errors.Is(err, ErrIncompleteTurn) {
+				return nil, fmt.Errorf("%w: %w", err, &types.ThreadStreamError{Message: streamErr.Message})
+			}
 			return nil, fmt.Errorf("%w (stream error: %s)", err, streamErr.Message)
 		}
 		return nil, err
-	}
-	if streamErr != nil {
-		return nil, &types.ThreadStreamError{Message: streamErr.Message}
 	}
 	if turn.Usage == nil && ctx.Err() != nil {
 		// No turn.completed arrived and the context is done: codex was
 		// interrupted, even if it happened to exit cleanly.
 		return nil, ctx.Err()
 	}
+	turn.FinalResponse = answer.text()
 	return turn, nil
+}
+
+// answerSelector picks a turn's final response from its agent messages,
+// following the official TypeScript SDK's precedence: the last final_answer,
+// then the last message without a phase. Blank messages are used only when
+// there is no other candidate.
+type answerSelector struct {
+	final, unphased, blank *types.AgentMessageItem
+	// retrying is set by a stream error. The next answer then replaces those
+	// from the abandoned attempt.
+	retrying bool
+}
+
+func (a *answerSelector) add(msg *types.AgentMessageItem) {
+	if msg.Phase != "" && msg.Phase != types.MessagePhaseFinalAnswer {
+		return
+	}
+	if a.retrying {
+		*a = answerSelector{}
+	}
+	isFinal := msg.Phase == types.MessagePhaseFinalAnswer
+	switch {
+	case strings.TrimSpace(msg.Text) == "":
+		if isFinal || a.blank == nil || a.blank.Phase == "" {
+			a.blank = msg
+		}
+	case isFinal:
+		a.final = msg
+	default:
+		a.unphased = msg
+	}
+}
+
+func (a *answerSelector) text() string {
+	for _, msg := range []*types.AgentMessageItem{a.final, a.unphased, a.blank} {
+		if msg != nil {
+			return msg.Text
+		}
+	}
+	return ""
 }
 
 // RunStreamed sends a text prompt to the agent and streams events as they are

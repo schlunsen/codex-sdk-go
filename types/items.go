@@ -53,6 +53,19 @@ const (
 	McpToolCallFailed     McpToolCallStatus = "failed"
 )
 
+// MessagePhase classifies an agent message. Providers do not report it
+// consistently, so an empty phase means "unknown".
+type MessagePhase string
+
+const (
+	// MessagePhaseCommentary is mid-turn narration, such as progress updates.
+	MessagePhaseCommentary MessagePhase = "commentary"
+	// MessagePhasePartialAnswer is answer text that more output may follow.
+	MessagePhasePartialAnswer MessagePhase = "partial_answer"
+	// MessagePhaseFinalAnswer is the agent's final answer for the turn.
+	MessagePhaseFinalAnswer MessagePhase = "final_answer"
+)
+
 // CollabToolCallStatus is the status of a collab tool call.
 type CollabToolCallStatus string
 
@@ -108,6 +121,8 @@ type AgentMessageItem struct {
 	ID   string `json:"id"`
 	Type string `json:"type"`
 	Text string `json:"text"`
+	// Phase is the message phase; empty when the model does not report one.
+	Phase MessagePhase `json:"phase,omitempty"`
 }
 
 func (i *AgentMessageItem) ItemType() string { return ItemTypeAgentMessage }

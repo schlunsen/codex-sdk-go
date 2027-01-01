@@ -210,6 +210,69 @@ func TestRunStreamError(t *testing.T) {
 	}
 }
 
+func TestRunStreamErrorCleanExit(t *testing.T) {
+	c := newTestClient(t, nil)
+	_, err := c.StartThread(nil).Run(context.Background(), "streamerr0", nil)
+	if !errors.Is(err, ErrIncompleteTurn) || !types.IsThreadStreamError(err) || !strings.Contains(err.Error(), "stream broke") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRunRecoversFromRetriedError(t *testing.T) {
+	c := newTestClient(t, nil)
+	turn, err := c.StartThread(nil).Run(context.Background(), "retry", nil)
+	if err != nil {
+		t.Fatalf("a retried error must not fail a completed turn: %v", err)
+	}
+	if e := decodeEcho(t, turn); e.Prompt != "retry" {
+		t.Errorf("echo = %+v", e)
+	}
+}
+
+func TestAnswerSelector(t *testing.T) {
+	const (
+		none       = types.MessagePhase("")
+		final      = types.MessagePhaseFinalAnswer
+		commentary = types.MessagePhaseCommentary
+		partial    = types.MessagePhasePartialAnswer
+		retry      = types.MessagePhase("retry") // test marker, not a real phase
+	)
+	type msg struct {
+		phase types.MessagePhase
+		text  string
+	}
+	for _, tc := range []struct {
+		name string
+		msgs []msg
+		want string
+	}{
+		{"empty", nil, ""},
+		{"last unphased", []msg{{none, "a"}, {none, "b"}}, "b"},
+		{"commentary after final", []msg{{final, "answer"}, {commentary, "note"}}, "answer"},
+		{"final beats later unphased", []msg{{final, "answer"}, {none, "x"}}, "answer"},
+		{"last final", []msg{{final, "a"}, {final, "b"}}, "b"},
+		{"only commentary and partial", []msg{{commentary, "a"}, {partial, "b"}}, ""},
+		{"blank does not replace answer", []msg{{none, "a"}, {final, " \n"}}, "a"},
+		{"blank final preferred over blank unphased", []msg{{final, " "}, {none, "\n"}}, " "},
+		{"retry replaces answer", []msg{{final, "old"}, {retry, ""}, {none, "new"}}, "new"},
+		{"retry without new answer keeps old", []msg{{final, "old"}, {retry, ""}, {commentary, "c"}}, "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var a answerSelector
+			for _, m := range tc.msgs {
+				if m.phase == retry {
+					a.retrying = true
+					continue
+				}
+				a.add(&types.AgentMessageItem{Text: m.text, Phase: m.phase})
+			}
+			if got := a.text(); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunParseError(t *testing.T) {
 	c := newTestClient(t, nil)
 	_, err := c.StartThread(nil).Run(context.Background(), "garbage", nil)
