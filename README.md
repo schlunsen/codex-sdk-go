@@ -215,7 +215,7 @@ turn, err := thread.Run(ctx, prompt, nil)
 | `*types.CLINotFoundError` | codex binary not found (`types.IsCLINotFoundError`) |
 | `*types.TurnFailedError` | agent emitted `turn.failed` |
 | `*types.ExecError` | codex exited non-zero; carries `ExitCode`, `Signal`, `Stderr` |
-| `*types.ThreadStreamError` | stream emitted a fatal `error` event but exited 0 |
+| `*types.ThreadStreamError` | stream emitted an `error` event, then exited 0 without completing the turn (also matches `codex.ErrIncompleteTurn`) |
 | `*types.ParseError` | a JSONL line couldn't be decoded |
 | `*types.ConfigError` | a config override couldn't be serialized |
 

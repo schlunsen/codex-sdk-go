@@ -70,8 +70,8 @@ func IsTurnFailedError(err error) bool {
 	return errors.As(err, &target)
 }
 
-// ThreadStreamError is returned when the event stream emits a fatal "error"
-// event.
+// ThreadStreamError is returned when the event stream emits an "error" event
+// and then ends, with a successful exit, before the turn completes.
 type ThreadStreamError struct {
 	Message string
 }

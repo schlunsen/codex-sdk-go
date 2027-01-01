@@ -9,6 +9,8 @@
 #   "hangint"   -> like hang, but SIGINT is ignored so only SIGKILL escalation
 #                  can stop it
 #   "streamerr" -> emit an "error" event then exit 1
+#   "streamerr0" -> emit an "error" event then exit 0 without a terminal event
+#   "retry"     -> emit an "error" event, then complete the turn
 # Otherwise emits a successful turn whose agent_message echoes the args + prompt.
 prompt="$(cat)"
 args="$*"
@@ -48,6 +50,8 @@ case "$prompt" in
   crash) echo "boom" >&2; exit 2 ;;
   garbage) echo "this is not json"; exit 0 ;;
   streamerr) echo '{"type":"error","message":"stream broke"}'; exit 1 ;;
+  streamerr0) echo '{"type":"error","message":"stream broke"}'; exit 0 ;;
+  retry) echo '{"type":"error","message":"Reconnecting... 1/5"}' ;;
   fail) echo '{"type":"turn.failed","error":{"message":"model refused"}}'; exit 0 ;;
 esac
 

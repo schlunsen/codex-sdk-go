@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
+### Fixed
+- `Thread.Run` no longer discards a completed turn because codex reported an
+  `error` event it then recovered from, such as a reconnect.
+- `Turn.FinalResponse` follows the TypeScript SDK's rules: the last
+  `final_answer` message, otherwise the last message without a phase.
+  Commentary and partial answers are no longer returned as the final response.
+- An `error` event followed by a clean exit without a terminal turn event now
+  matches both `ErrIncompleteTurn` and `*types.ThreadStreamError`.
+
+### Added
+- `AgentMessageItem.Phase` and `types.MessagePhase`, needed for the above.
+
 ## [0.3.0] - 2026-10-09
 
 ### Added
@@ -76,7 +90,8 @@ Initial release. Feature parity with `@openai/codex-sdk` (TypeScript).
 - Typed errors: `CLINotFoundError`, `ExecError`, `TurnFailedError`,
   `ThreadStreamError`, `ParseError`, `ConfigError`
 
-[Unreleased]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/schlunsen/codex-sdk-go/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/schlunsen/codex-sdk-go/compare/v0.1.1...v0.1.2
